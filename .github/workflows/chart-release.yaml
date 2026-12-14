@@ -48,6 +48,9 @@ on:
         description: "List of helm repos to add, in format: repo_name1,repo_url1,repo_name2,repo_url2"
         required: false
         default: ""
+    secrets:
+      HELM_CHARTS_REGISTRY_PUBLISHER:
+        required: true
     outputs:
       helm_chart_version: 
         value: ${{ jobs.release.outputs.helm_chart_version }}
@@ -61,7 +64,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 #v4.1.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -71,7 +74,7 @@ jobs:
           git config user.email "$GITHUB_ACTOR@users.noreply.github.com" 
 
       - name: Install Helm
-        uses: azure/setup-helm@5119fcb9089d432beecbf79bb2c7915207344b78  #v3.5
+        uses: azure/setup-helm@5119fcb9089d432beecbf79bb2c7915207344b78  # v3.5
         with:
           version: 3.12.3
 
@@ -149,17 +152,16 @@ jobs:
         run: helm dependency update ${{ inputs.chart_path }}/${{ inputs.chart_name }}
 
       - name: Helm Repository Checkout
-        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 #v4.1.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: dBildungsplattform/helm-charts-registry
+          repository: dbildungsplattform/helm-charts-registry
           token: ${{ secrets.HELM_CHARTS_REGISTRY_PUBLISHER }}
-          fetch-depth: 0
           persist-credentials: true
           ref: main
           path: helm-charts-registry
 
       - name: Prepare Helm Chart
-        run:  |
+        run: |
           helm package ${{ inputs.chart_path }}/${{ inputs.chart_name }} -d helm-charts-registry  ${{ inputs.image_tag_generation != 'chart_yaml' && '--app-version $image_tag' || '' }} ${{ inputs.helm_chart_version_generation != 'chart_yaml' && '--version $chart_version' || '' }}
           cd helm-charts-registry
           if [ -d "automation/${{ inputs.chart_name }}" ]; then rm -r automation/${{ inputs.chart_name }}; fi
@@ -168,25 +170,61 @@ jobs:
 
       - name: Push Helm Chart
         env:
+          # separate token to trigger a GitHub Pages build (https://docs.github.com/en/actions/concepts/security/github_token#when-github_token-triggers-workflow-runs)
           GITHUB_TOKEN: ${{ secrets.HELM_CHARTS_REGISTRY_PUBLISHER }}
+          BRANCH: main
+          MAX_RETRIES: 10
+          RETRY_DELAY: 2
         run: |
           git config --global user.email "${{ inputs.chart_name }}@dbildungsplattform.de"
           git config --global user.name "${{ inputs.chart_name }}-gha"
           cd helm-charts-registry/automation
-          git pull
           git add ${{ inputs.chart_name }}
-          git diff --cached --exit-code
-          status=$?
-          if [[ $status -ne 0 ]]; then
-              # Changes detected in staged files.
-              echo "Changes detected in staged files. Creating a new commit."
-              git commit -m "${{ inputs.chart_name }}"
-              git push origin main  
-          else 
-              # No changes detected in staged files.
-              echo "No changes detected in staged files. Skipping commit and push."
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+            exit 0
           fi
-        
+
+          # based on https://github.com/Artur-Davtyan/git-rebase-push-action/blob/main/entrypoint.sh to have a retry mechanism for concurrent git access by different workflows
+          git commit -m "${{ inputs.chart_name }}"
+          attempt=1          
+          while true; do
+            echo "Attempting to push... (attempt $attempt)"
+            
+            if git push origin "$BRANCH"; then
+              echo "Push successful after $attempt attempts!"
+              break
+            else
+              echo "Push failed, will rebase and retry..."
+              
+              # Check if we've exceeded max retries (if set)
+              if [ $MAX_RETRIES -gt 0 ] && [ $attempt -ge $MAX_RETRIES ]; then
+                echo "Maximum retries ($MAX_RETRIES) exceeded"
+                exit 1
+              fi
+                
+              # Fetch latest changes
+              echo "Fetching latest changes from origin/$BRANCH"
+                if ! git fetch origin "$BRANCH"; then
+                echo "Failed to fetch from origin/$BRANCH"
+                exit 1
+              fi
+                
+              # Rebase our commit on top of latest branch
+              echo "Rebasing on origin/$BRANCH"
+              if git rebase "origin/$BRANCH"; then
+                echo "Rebase successful, retrying push..."
+              else
+                exit 1
+              fi
+   
+              # Increment attempt counter and add delay
+              attempt=$((attempt + 1))
+              echo "Waiting ${RETRY_DELAY} seconds before next attempt..."
+              sleep "$RETRY_DELAY"
+            fi
+          done
+
       - name: Set chart release output
         id: chart_release_output
         run: echo "helm_chart_version=${{ env.chart_version }}" >> $GITHUB_OUTPUT

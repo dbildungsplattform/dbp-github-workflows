@@ -1,10 +1,11 @@
-name: Check image with trivy
+name: Check image and filesystem with trivy
 on:
   workflow_call:
     inputs:
       image_ref:
         description: "Image that should be scanned"
-        required: true
+        required: false
+        default: ""
         type: string
       severity:
         description: 'Severity filter (default "CRITICAL,HIGH")'
@@ -36,14 +37,26 @@ on:
         required: false
         default: false
         type: boolean
+      scan_type:
+        description: "Choice of scan type: 'image' or 'fs' (filesystem)."
+        required: false
+        default: 'image'
+        type: string
+      skip_dirs:
+        description: 'comma separated list of directories where traversal is skipped'
+        required: false
+        default: ''
+        type: string
+      skip_files:
+        description: 'comma separated list of files to be skipped'
+        required: false
+        default: ''
+        type: string
 
 jobs:
   trivy_scan:
     name: Trivy Scan
     runs-on: ubuntu-latest
-    permissions:
-        packages: read
-        security-events: write
     steps:
         # GHCR requires the image to be all lowercase, otherwise trivy can't pull the image
       - name: Create lowercase image ref
@@ -51,15 +64,16 @@ jobs:
         env:
             image_ref: '${{ inputs.image_ref }}'
         run: echo "output=${image_ref,,}" >> $GITHUB_OUTPUT
+      
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Checkout code (if trivyignore file exists)
-        if: ${{ inputs.trivyignores != '' }}
-        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11  #v4.1.1
-
-      - name: Run Trivy vulnerability scanner
-        uses: aquasecurity/trivy-action@84384bd6e777ef152729993b8145ea352e9dd3ef #v0.17.0
+      - name: Run Trivy vulnerability scanner on image or filesystem
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: ${{ steps.image_ref_lower.outputs.output }}
+          scan-type: ${{ inputs.scan_type }}
+          image-ref: ${{ steps.image_ref_lower.outputs.output }} # if scan is for image, will be ignored for filesystem scan
+          scan-ref: "." # if scan is for filesystem, will be ignored for image scan
           format: "sarif"
           output: "trivy-results.sarif"
           severity: ${{ inputs.severity }}
@@ -67,18 +81,22 @@ jobs:
           ignore-unfixed: ${{ inputs.ignore-unfixed }}
           limit-severities-for-sarif: ${{ inputs.limit-severities-for-sarif }}
           trivyignores: ${{ inputs.trivyignores }}
+          skip-dirs: ${{ inputs.skip_dirs }}
+          skip-files: ${{ inputs.skip_files }}
+          version: "v0.76.2"
         env:
-          TRIVY_JAVA_DB_REPOSITORY: public.ecr.aws/aquasecurity/trivy-java-db
-          TRIVY_DB_REPOSITORY: public.ecr.aws/aquasecurity/trivy-db
+          TRIVY_JAVA_DB_REPOSITORY: public.ecr.aws/aquasecurity/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1
+          TRIVY_DB_REPOSITORY: public.ecr.aws/aquasecurity/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
 
       - name: Override location of findings
-        if: ${{ always() && inputs.report_location != '' }}
+        if: ${{ always() && inputs.report_location != '' && hashFiles('trivy-results.sarif') != '' }}
         run: |
-          jq '.runs[].results[].locations[].physicalLocation.artifactLocation.uri |= "${{ inputs.report_location }}"' trivy-results.sarif > trivy.tmp
-          mv trivy.tmp trivy-results.sarif
-
+          jq '.runs[].results[].locations[].physicalLocation.artifactLocation.uri |= "${{ inputs.report_location }}"' trivy-results.sarif > trivy-results-tmp.sarif
+          mv trivy-results-tmp.sarif trivy-results.sarif
+          
       - name: Upload Trivy scan results to GitHub Security tab
-        if: ${{ always() }}
-        uses: github/codeql-action/upload-sarif@ece8414c725e29de2e18c0859fda9e7280df9488 #v3.24.2
+        if: ${{ always() && (success() || hashFiles('trivy-results.sarif') != '') }}
+        uses: github/codeql-action/upload-sarif@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4.37.9
         with:
             sarif_file: 'trivy-results.sarif'
+            category: 'trivy-${{ inputs.scan_type }}-scan'
