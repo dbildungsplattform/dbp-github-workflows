@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       tools-ref:
-        description: infra-tools ref containing the shared SARIF converter
+        description: dbp-github-workflows ref containing the shared SARIF converter
         required: false
         default: main
         type: string
@@ -30,9 +30,9 @@ jobs:
       - name: Checkout shared CI scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: dbildungsplattform/infra-tools
+          repository: dbildungsplattform/dbp-github-workflows
           ref: ${{ inputs.tools-ref }}
-          path: .infra-tools
+          path: .dbp-github-workflows
           fetch-depth: 1
       - name: Set up Helm
         uses: azure/setup-helm@dda3372f752e03dde6b3237bc9431cdc2f7a02a2 # v5.0.0
@@ -44,7 +44,7 @@ jobs:
           set -o pipefail
           lint_status=0
           helm lint "$CHART_PATH" | tee helm-lint-results.txt || lint_status=$?
-          python3 .infra-tools/ci-scripts/helm_lint2sarif.py --rewrite-root "$CHART_PATH" < helm-lint-results.txt > helm-lint-results.sarif
+          python3 .dbp-github-workflows/ci-scripts/helm_lint2sarif.py --rewrite-root "$CHART_PATH" < helm-lint-results.txt > helm-lint-results.sarif
           exit "$lint_status"
       - name: Upload helm lint results
         if: ${{ always() }}
