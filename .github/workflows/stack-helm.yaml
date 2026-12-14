@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       tools-ref:
-        description: infra-tools ref containing the reusable workflows and SARIF converters
+        description: dbp-github-workflows ref containing the reusable workflows and SARIF converters
         required: false
         default: main
         type: string
